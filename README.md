@@ -1,5 +1,7 @@
 # CSV Facebook Page Scheduler
 
+[![Tests](https://github.com/asefratul/csv-facebook-page-scheduler/actions/workflows/tests.yml/badge.svg)](https://github.com/asefratul/csv-facebook-page-scheduler/actions/workflows/tests.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Schedule Facebook Page posts from a CSV file, for free. No server, no paid service, no database: a GitHub Actions job reads your content calendar and publishes whatever is due.
 
 Supports text, link, single-image, multi-image and Reel (video) posts, an optional first comment on each, Unicode text (emoji, Bangla, Arabic, etc.), and several posts per day.
@@ -408,6 +410,9 @@ python -m unittest discover -s tests -q   # run the tests
 - Keep the calendar stocked: add rows to `content.csv` before it runs out (a warning is logged when fewer than 3 future posts remain). Replacing `content.csv` never affects `posted.csv`.
 - Meta periodically retires old Graph API versions. The version is set by `FB_GRAPH_VERSION` in `publish.py` (default `v25.0`). Check Meta's changelog now and then and update it.
 - If the token is ever leaked, reset the App Secret (**App settings → Basic → Reset**) and generate a new Page token.
+
+## Contributing and support
+Issues and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) and the [code of conduct](CODE_OF_CONDUCT.md). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 MIT. See [LICENSE](LICENSE).

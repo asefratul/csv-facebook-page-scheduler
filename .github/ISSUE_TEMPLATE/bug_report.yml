@@ -1,0 +1,21 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations: {required: true}
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log output
+      description: From the Actions run or a local `DRY_RUN=true python publish.py`. Remove tokens, page ids and private text first.
+      render: text
+  - type: textarea
+    id: row
+    attributes:
+      label: The `content.csv` row involved (if any)
+      description: Anonymise it.
+      render: text

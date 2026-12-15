@@ -2,3 +2,14 @@ __pycache__/
 *.pyc
 .DS_Store
 .env
+.venv/
+venv/
+
+# local working files created by make_content.py / the draft workflows
+brand-guidelines.md
+ideas-issue.md
+ideas-telegram.txt
+draft-summary.*
+feedback.txt
+old-pr.txt
+telegram.txt
