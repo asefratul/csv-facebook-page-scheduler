@@ -8,6 +8,8 @@ Supports text, link, single-image, multi-image and Reel (video) posts, an option
 
 > **Unofficial.** Not affiliated with or endorsed by Meta. You are responsible for following Meta's Platform Terms and Page policies, and for the content you post. Provided as-is under the MIT license.
 
+<p align="center"><img src="docs/how-it-works.svg" alt="Animated diagram: content.csv, hourly publish.py on GitHub Actions, Facebook Graph API, your Page; optional AI drafts approved by merging a pull request" width="100%"></p>
+
 A GitHub Actions job that publishes the Facebook posts from a CSV content calendar. It runs **every hour**, publishes whatever is due (several posts per day are fine), adds an optional first comment, and records what it published.
 
 ```
