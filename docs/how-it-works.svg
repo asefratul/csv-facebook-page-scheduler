@@ -28,13 +28,13 @@
 <g><rect x="510" y="80" width="180" height="70" rx="12" fill="#1e293b" stroke="#f472b6" stroke-opacity="0.45" stroke-width="1.5"/>
 <rect x="510" y="80" width="180" height="70" rx="12" fill="#f472b6" opacity="0" filter="url(#gl)"><animate attributeName="opacity" dur="16.0s" repeatCount="indefinite" keyTimes="0.0000;0.1781;0.1875;0.2250;0.2344;1.0000" values="0.0;0.0;0.28;0.28;0.0;0.0"/></rect>
 <rect x="510" y="80" width="180" height="70" rx="12" fill="none" stroke="#f472b6" stroke-width="2.5" opacity="0"><animate attributeName="opacity" dur="16.0s" repeatCount="indefinite" keyTimes="0.0000;0.1781;0.1875;0.2250;0.2344;1.0000" values="0.0;0.0;0.9;0.9;0.0;0.0"/></rect>
-<text x="600.0" y="112.0" fill="#e2e8f0" font-size="15" font-weight="600" text-anchor="middle">Draft pull request</text>
-<text x="600.0" y="131.0" fill="#94a3b8" font-size="11.5" text-anchor="middle">caption + cards written</text></g>
+<text x="600.0" y="112.0" fill="#e2e8f0" font-size="15" font-weight="600" text-anchor="middle">Draft pull requests</text>
+<text x="600.0" y="131.0" fill="#94a3b8" font-size="11.5" text-anchor="middle">one per approved idea</text></g>
 <g><rect x="750" y="80" width="180" height="70" rx="12" fill="#1e293b" stroke="#f472b6" stroke-opacity="0.45" stroke-width="1.5"/>
 <rect x="750" y="80" width="180" height="70" rx="12" fill="#f472b6" opacity="0" filter="url(#gl)"><animate attributeName="opacity" dur="16.0s" repeatCount="indefinite" keyTimes="0.0000;0.2656;0.2750;0.3375;0.3469;1.0000" values="0.0;0.0;0.28;0.28;0.0;0.0"/></rect>
 <rect x="750" y="80" width="180" height="70" rx="12" fill="none" stroke="#f472b6" stroke-width="2.5" opacity="0"><animate attributeName="opacity" dur="16.0s" repeatCount="indefinite" keyTimes="0.0000;0.2656;0.2750;0.3375;0.3469;1.0000" values="0.0;0.0;0.9;0.9;0.0;0.0"/></rect>
 <text x="840.0" y="112.0" fill="#e2e8f0" font-size="15" font-weight="600" text-anchor="middle">You: merge</text>
-<text x="840.0" y="131.0" fill="#94a3b8" font-size="11.5" text-anchor="middle">merging = approval</text></g>
+<text x="840.0" y="131.0" fill="#94a3b8" font-size="11.5" text-anchor="middle">each one separately</text></g>
 <g><rect x="30" y="300" width="180" height="70" rx="12" fill="#1e293b" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.5"/>
 <rect x="30" y="300" width="180" height="70" rx="12" fill="#38bdf8" opacity="0" filter="url(#gl)"><animate attributeName="opacity" dur="16.0s" repeatCount="indefinite" keyTimes="0.0000;0.4469;0.4562;0.5563;0.5656;1.0000" values="0.0;0.0;0.28;0.28;0.0;0.0"/></rect>
 <rect x="30" y="300" width="180" height="70" rx="12" fill="none" stroke="#38bdf8" stroke-width="2.5" opacity="0"><animate attributeName="opacity" dur="16.0s" repeatCount="indefinite" keyTimes="0.0000;0.4469;0.4562;0.5563;0.5656;1.0000" values="0.0;0.0;0.9;0.9;0.0;0.0"/></rect>

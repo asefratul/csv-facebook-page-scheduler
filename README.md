@@ -268,14 +268,13 @@ flowchart TD
     B --> C{{"You comment<br/>/approve 1,3 hold 2 reject 4"}}
     C -->|approve-ideas.yml| D[content-plan.csv<br/>+ ideas/ID.json<br/>status: pending]
     D --> E["generate-content.yml<br/>Claude writes caption + card text,<br/>cards rendered to media/"]
-    E --> F[Pull request<br/>label: content-draft<br/>one open at a time]
+    E --> F[One pull request per approved idea<br/>label: content-draft]
     F --> G{{"You review"}}
     G -->|"/regenerate feedback"| E
     G -->|close| X[Rejected]
     G -->|"MERGE = approval"| H[content.csv on default branch]
     H --> I["schedule.yml / publish.py<br/>posts to Facebook at the scheduled time"]
     I --> J[posted.csv]
-    G -.merged: next draft starts.-> E
     K[sync-drafts.yml<br/>keeps open draft PRs up to date] -.-> F
 ```
 
@@ -320,12 +319,12 @@ Deleting `optional-workflows/` and the generator files leaves the plain schedule
 | `required_script` | Optional regex every text must match, e.g. `[\u0600-\u06ff]` to require Arabic letters |
 | `blocked_patterns` | Extra regexes that block a draft or idea. A built-in list already blocks cure/diagnose/treat/guarantee/"100%" wording |
 | `kinds` | Post kinds the AI may propose and their labels (`tip`, `myth`, `activity`) |
-| `cadence` | `post_hour` (12), `spacing_days` (4 days after the last post), `lead_days` (3 days to review), `queue_below` (2: draft only when fewer future posts exist), `ideas_per_batch` (5), `max_pending` (4: stop proposing while this many approved topics wait) |
+| `cadence` | `post_hour` (12), `spacing_days` (4 days after the last post), `lead_days` (3 days to review), `queue_below` (2: warn about an empty backlog when fewer future posts exist), `ideas_per_batch` (5), `max_pending` (4: stop proposing while this many approved topics wait) |
 | `card_style` | `background`, `accent`, `text`, `font_family`, `cover_subtitle`, `last_slide_note` for the cards |
 
 When the workflows run is set by the `cron:` lines in the workflow files (UTC): publisher hourly (`schedule.yml`),
 ideas on Sundays 04:00 (`propose-ideas.yml`), reminder 2 hours later (`remind-ideas.yml`), drafting daily 03:41
-(`generate-content.yml`). Edit them to change the cadence.
+(`generate-content.yml`, catch-up only: drafting starts right after an approval). Edit them to change the cadence.
 
 ### Approving ideas: `/approve`
 
@@ -343,19 +342,23 @@ Lines after the first line are instructions for the drafts of the ideas approved
 all decisions are logged in `ideas/log.csv`. If the issue is still open two hours after the weekly proposal, a
 Telegram reminder is sent (only if Telegram is set up).
 
-### Drafts: one open PR at a time, `/regenerate`
+### Drafts: one pull request per approved idea
 
-After an approval, a merged draft, or the daily check, the draft workflow takes the next `pending` topic and opens
-a PR labelled `content-draft` that adds a row to `content.csv` plus its card images in `media/`. Only one draft is
-open at a time; a reminder is posted after 48 hours. **Merge before the first post date** or that post is skipped
-(only rows at most `CATCHUP_HOURS` overdue are published).
+After an approval (and in a daily catch-up run), every approved idea that has no draft yet gets **its own** pull
+request labelled `content-draft`, adding one row to `content.csv` plus its card images in `media/`. Each draft gets
+a different post date. With Telegram set up, you get one message per draft, with the cover image and the link.
+Decide on each one separately:
 
-Comment `/regenerate <feedback>` on the draft PR to replace it. Only you can. The old PR is closed and the topic is
-drafted again from the default branch. In the feedback you can ask for a first-post date and for wording changes;
-Claude reads it. Without an API key a line `date: 2026-11-20 09:30` still sets the date.
+| You want to | Do this |
+|---|---|
+| Approve it | **Merge** the PR before its post date (a row more than `CATCHUP_HOURS` overdue is not published) |
+| Modify it | Comment `/regenerate make it shorter` on the PR. A new draft of the same idea replaces it; repeat as often as you like |
+| Move it | Comment `/regenerate` with a line `date: 2026-11-20 09:30`, or just ask for a date in words |
+| Fix a word yourself | Edit the PR in GitHub's web editor, then merge |
+| Reject it | **Close** the PR. It is not drafted again unless you run the workflow with its idea id |
 
-`sync-drafts.yml` runs after each push to the default branch and merges it into open draft PR branches,
-resolving the append-only conflicts in `content.csv`. Anything else is left alone with a comment.
+Only your `/regenerate` comments count. `sync-drafts.yml` runs after each merge and brings the other open draft
+PRs up to date, resolving the conflicts in `content.csv` and `content-plan.csv`; anything else is left alone with a comment.
 
 ### Safety
 

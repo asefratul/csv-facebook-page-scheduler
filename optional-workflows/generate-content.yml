@@ -1,29 +1,24 @@
-name: Draft next content
+name: Draft approved content
 
-# Takes the next pending topic from content-plan.csv (an idea you approved), has Claude write the copy,
-# renders the cards, schedules it in content.csv and opens a pull request. Merging the PR = approval; the hourly
-# publisher only ever reads what is on the default branch. Nothing is posted from here.
-#
-# Re-run from a PR: comment `/regenerate` (optionally followed by your feedback) on an open
-# `content-draft` PR. Only the repository owner can do this. It closes that PR and drafts the same
-# topic again from what is on the default branch (so push wording/design fixes there first). The
-# feedback is copied into the new PR as a note and also read by Claude (needs ANTHROPIC_API_KEY): a requested
-# first-post date is applied and wording requests are passed to the copywriter. Without the key, a line
-# `date: 2026-11-13 00:00` (in POST_TIMEZONE) still sets the date.
+# Every approved idea gets its own pull request: Claude writes the copy, the cards are rendered and a row for
+# content.csv is proposed. Nothing is posted from here; the hourly publisher only reads the default branch.
+# On each draft PR:
+#   merge it                         -> approved, posted at its scheduled time
+#   comment `/regenerate <changes>`  -> a new draft of that same idea replaces it (repeat as often as you like)
+#   close it                         -> rejected (to draft it again later: Run workflow with its idea id)
+# Only the repository owner's comments count. A line `date: 2026-11-13 09:00` in the comment moves the post.
 
 on:
   schedule:
-    - cron: '41 3 * * *'   # daily 03:41 UTC; drafts only when the queue of future posts is low
+    - cron: '41 3 * * *'   # daily catch-up for approved ideas that have no pull request yet
   workflow_dispatch:
     inputs:
-      ignore_queue:
-        description: 'Draft even if enough posts are already scheduled'
-        type: boolean
-        default: false
+      idea:
+        description: 'Draft this idea id again (e.g. 20261115-2). Leave empty for all ideas without a PR.'
+        type: string
+        default: ''
   issue_comment:
     types: [created]
-  pull_request:
-    types: [closed]   # a merged draft frees the one-open-PR slot: draft the next approved idea right away
 
 permissions:
   contents: write
@@ -31,73 +26,111 @@ permissions:
   issues: write
 
 concurrency:
-  # Only real /regenerate commands share the queue; any other comment gets a throwaway group.
-  group: ${{ (github.event_name != 'issue_comment' || (github.event.issue.pull_request && startsWith(github.event.comment.body, '/regenerate') && github.event.comment.user.login == github.repository_owner)) && 'content-draft' || format('ignored-{0}', github.run_id) }}
+  # /regenerate runs queue per pull request, so commands on different drafts never cancel each other.
+  # Any other comment gets a throwaway group.
+  group: ${{ github.event_name != 'issue_comment' && 'content-draft' || (github.event.issue.pull_request && startsWith(github.event.comment.body, '/regenerate') && github.event.comment.user.login == github.repository_owner) && format('content-draft-pr-{0}', github.event.issue.number) || format('ignored-{0}', github.run_id) }}
   cancel-in-progress: false
 
 env:
   GH_TOKEN: ${{ github.token }}
 
 jobs:
-  draft:
-    # For comments: a PR, labelled content-draft, comment starts with /regenerate, written by the repo owner.
+  select:
     if: >-
-      (github.event_name != 'issue_comment' && github.event_name != 'pull_request') || (
-        github.event_name == 'pull_request' &&
-        github.event.pull_request.merged == true &&
-        contains(github.event.pull_request.labels.*.name, 'content-draft')) || (
-        github.event_name == 'issue_comment' &&
+      github.event_name != 'issue_comment' || (
         github.event.issue.pull_request &&
         startsWith(github.event.comment.body, '/regenerate') &&
         github.event.comment.user.login == github.repository_owner &&
         github.event.comment.author_association == 'OWNER' &&
         contains(github.event.issue.labels.*.name, 'content-draft'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      ids: ${{ steps.pick.outputs.ids }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - run: pip install requests
+
+      - name: Pick the ideas to draft
+        id: pick
+        env:
+          PR: ${{ github.event.issue.number }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+          IDEA: ${{ inputs.idea }}
+        run: |
+          gh label create content-draft --color 0e8a16 --description "Generated post awaiting review" 2>/dev/null || true
+          if [ "$GITHUB_EVENT_NAME" = "issue_comment" ]; then
+            read -r state head < <(gh pr view "$PR" --json state,headRefName --jq '"\(.state) \(.headRefName)"')
+            if [ "$state" != "OPEN" ]; then echo "PR #$PR is $state - nothing to regenerate."; exit 1; fi
+            id=$(printf '%s\n' "$head" | sed -nE 's#^draft/idea-([0-9]{8}-[0-9]{1,2})--[0-9-]+$#\1#p')
+            if [ -z "$id" ]; then echo "PR #$PR is not a draft of an approved idea."; exit 1; fi
+            gh api -X POST "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID/reactions" -f content=eyes >/dev/null || true
+            ids="[\"$id\"]"
+          elif [ -n "$IDEA" ]; then
+            if ! printf '%s' "$IDEA" | grep -qxE '[0-9]{8}-[0-9]{1,2}'; then echo "Not an idea id."; exit 1; fi
+            open=$(gh pr list --state open --limit 200 --json headRefName --jq '.[].headRefName' | grep -c "^draft/idea-$IDEA--" || true)
+            if [ "$open" != "0" ]; then echo "That idea already has an open draft: comment /regenerate on it."; exit 1; fi
+            ids="[\"$IDEA\"]"
+          else
+            gh pr list --state all --limit 1000 --json headRefName --jq '.[].headRefName' > heads.txt
+            ids=$(python make_content.py todo --branches-file heads.txt)
+          fi
+          echo "To draft: $ids"
+          echo "ids=$ids" >> "$GITHUB_OUTPUT"
+
+      - name: Remind about drafts waiting for more than 2 days
+        if: github.event_name == 'schedule'
+        run: |
+          gh pr list --label content-draft --state open --limit 100 --json number,createdAt --jq '.[] | "\(.number) \(.createdAt)"' |
+          while read -r n created; do
+            hours=$(( ( $(date +%s) - $(date -d "$created" +%s) ) / 3600 ))
+            [ "$hours" -ge 48 ] || continue
+            gh pr view "$n" --json comments --jq '.comments[].body' | grep -q 'draft-reminder' && continue
+            gh pr comment "$n" --body "<!-- draft-reminder -->@$GITHUB_REPOSITORY_OWNER this draft has been waiting for review for over 2 days. Merge it to schedule the post, or close it to reject. If it is not merged before its post date, nothing is posted."
+          done
+
+      - name: Open an issue when the backlog is empty
+        if: github.event_name == 'schedule'
+        run: |
+          grep -q ',pending,' content-plan.csv && exit 0
+          set +e
+          python make_content.py next --respect-queue
+          code=$?
+          set -e
+          [ "$code" -eq 3 ] && exit 0
+          [ "$code" -eq 4 ] || exit "$code"
+          gh label create content-backlog --color d93f0b --description "No pending topics left" 2>/dev/null || true
+          if [ -z "$(gh issue list --label content-backlog --state open --json number --jq '.[0].number // empty')" ]; then
+            gh issue create --label content-backlog --title "Content backlog is empty" \
+              --body "@$GITHUB_REPOSITORY_OWNER there is no \`pending\` topic left in \`content-plan.csv\` and the posting queue is running low. Approve some ideas (see the weekly ideas issue) so drafting can continue."
+          fi
+
+  draft:
+    needs: select
+    if: needs.select.outputs.ids != '' && needs.select.outputs.ids != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 1   # one after the other, so each draft sees the post dates the previous ones took
+      matrix:
+        id: ${{ fromJSON(needs.select.outputs.ids) }}
     environment: production  # the Claude/Telegram secrets live in this environment (like schedule.yml)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Checkout repository code
-        uses: actions/checkout@v4
-
-      - name: Handle /regenerate (close the old draft, keep the feedback)
-        if: github.event_name == 'issue_comment'
-        env:
-          PR: ${{ github.event.issue.number }}
-          COMMENT_ID: ${{ github.event.comment.id }}
-          COMMENT_BODY: ${{ github.event.comment.body }}
-        run: |
-          # The comment is only ever read from an env var, never interpolated into the script.
-          state=$(gh pr view "$PR" --json state --jq .state)
-          if [ "$state" != "OPEN" ]; then echo "PR #$PR is $state - nothing to regenerate."; exit 1; fi
-          printf '%s' "$COMMENT_BODY" | sed '1s|^/regenerate||' | sed '/./,$!d' | head -c 2000 > feedback.txt
-          echo "$PR" > old-pr.txt
-          gh api -X POST "repos/${{ github.repository }}/issues/comments/$COMMENT_ID/reactions" -f content=eyes >/dev/null || true
-          gh pr close "$PR" --delete-branch --comment "Regenerating from the default branch (run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})."
-
-      - name: Look for an open draft (one at a time) and remind if it is waiting
-        id: open
-        run: |
-          gh label create content-draft --color 0e8a16 --description "Generated post awaiting review" 2>/dev/null || true
-          old=0; [ -f old-pr.txt ] && old=$(cat old-pr.txt)   # a PR closed a moment ago can still be listed as open
-          n=$(gh pr list --label content-draft --state open --json number --jq "[.[] | select(.number != $old)][0].number // empty")
-          echo "number=$n" >> "$GITHUB_OUTPUT"
-          if [ -n "$n" ]; then
-            created=$(gh pr view "$n" --json createdAt --jq .createdAt)
-            hours=$(( ( $(date +%s) - $(date -d "$created" +%s) ) / 3600 ))
-            echo "Draft PR #$n is open (${hours}h old) - not generating another one."
-            if [ "$hours" -ge 48 ] && ! gh pr view "$n" --json comments --jq '.comments[].body' | grep -q 'draft-reminder'; then
-              gh pr comment "$n" --body "<!-- draft-reminder -->@${{ github.repository_owner }} this draft has been waiting for review for over 2 days. Merge it to schedule the posts, or close it to reject. If it is not merged before its first post date, nothing is posted."
-            fi
-          fi
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        if: steps.open.outputs.number == ''
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
       - name: Install renderer (Chrome)
-        if: steps.open.outputs.number == ''
         timeout-minutes: 8
         run: |
           pip install -r requirements-generator.txt
@@ -108,45 +141,33 @@ jobs:
           fi
 
       - name: Run generator tests
-        if: steps.open.outputs.number == ''
         run: python -m unittest discover -s tests -q
 
       - name: Generate the draft
-        id: gen
-        if: steps.open.outputs.number == ''
         env:
+          ID: ${{ matrix.id }}
+          OLD_PR: ${{ github.event.issue.number }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
           POST_TIMEZONE: ${{ vars.POST_TIMEZONE }}
           CATCHUP_HOURS: ${{ vars.CATCHUP_HOURS }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          IGNORE_QUEUE: ${{ inputs.ignore_queue || github.event_name == 'issue_comment' || github.event_name == 'pull_request' }}
         run: |
-          branch="draft/content-$(date -u +%Y%m%d)-${GITHUB_RUN_ID}"
-          args=(--branch "$branch" --summary draft-summary.md)
-          if [ "$IGNORE_QUEUE" != "true" ]; then args+=(--respect-queue); fi
-          if [ -s feedback.txt ]; then args+=(--feedback-file feedback.txt); fi
-          set +e
-          python make_content.py next "${args[@]}"
-          code=$?
-          set -e
-          echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "branch=$branch" >> "$GITHUB_OUTPUT"
-          # 0 = drafted, 3 = queue is full enough, 4 = backlog empty; anything else is a real failure
-          if [ "$code" -ne 0 ] && [ "$code" -ne 3 ] && [ "$code" -ne 4 ]; then exit "$code"; fi
-
-      - name: Open an issue when the backlog is empty
-        if: steps.gen.outputs.code == '4'
-        run: |
-          gh label create content-backlog --color d93f0b --description "No pending topics left" 2>/dev/null || true
-          if [ -z "$(gh issue list --label content-backlog --state open --json number --jq '.[0].number // empty')" ]; then
-            gh issue create --label content-backlog --title "Content backlog is empty" \
-              --body "@${{ github.repository_owner }} there is no \`pending\` topic left in \`content-plan.csv\` and the posting queue is running low. Approve some ideas (see the weekly ideas issue) or add topics so drafting can continue."
+          branch="draft/idea-${ID}--${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "BRANCH=$branch" >> "$GITHUB_ENV"
+          gh pr list --label content-draft --state open --limit 100 --json number,body \
+            --jq ".[] | select(.number != ${OLD_PR:-0}) | .body" > reserved.txt
+          args=(--topic "$ID" --branch "$branch" --summary draft-summary.md --reserved-file reserved.txt)
+          if [ -n "$OLD_PR" ]; then
+            # The comment is only ever read from an env var, never interpolated into the script.
+            printf '%s' "$COMMENT_BODY" | sed '1s|^/regenerate||' | sed '/./,$!d' | head -c 2000 > feedback.txt
+            keep=$(gh pr view "$OLD_PR" --json body --jq .body | sed -nE 's/.*<!-- post-date: ([0-9: -]+) -->.*/\1/p' | head -1)
+            args+=(--feedback-file feedback.txt --keep-date "$keep")
           fi
+          python make_content.py next "${args[@]}"
 
-      - name: Dry-run the new posts and open the pull request
-        # (a missing output compares equal to '0' in expressions, so require the step to have run)
-        if: steps.gen.outcome == 'success' && steps.gen.outputs.code == '0'
+      - name: Dry-run the new post and open its pull request
         env:
-          BRANCH: ${{ steps.gen.outputs.branch }}
+          OLD_PR: ${{ github.event.issue.number }}
           POST_TIMEZONE: ${{ vars.POST_TIMEZONE }}
           DEFAULT_POST_TIME: ${{ vars.DEFAULT_POST_TIME }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -154,17 +175,14 @@ jobs:
         run: |
           BASE=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)
           if [ -s feedback.txt ] && [ -n "$(tr -d '[:space:]' < feedback.txt)" ]; then
-            { echo; echo "### Your feedback on the previous draft (#$(cat old-pr.txt))"; echo; sed 's/^/> /' feedback.txt; echo; } >> draft-summary.md
+            { echo; echo "### Your feedback on the previous draft (#$OLD_PR)"; echo; sed 's/^/> /' feedback.txt; echo; } >> draft-summary.md
           fi
+          d=$(head -1 draft-summary.dates)
           {
-            echo "<details><summary>Dry run of publish.py for each new post</summary>"
+            echo "<details><summary>Dry run of publish.py for this post</summary>"
             echo
             echo '```text'
-            while read -r d; do
-              [ -z "$d" ] && continue
-              echo "=== as of $d"
-              POST_AS_OF="$(date -d "$d + 5 minutes" '+%Y-%m-%d %H:%M')" DRY_RUN=true python publish.py 2>&1 | head -40 || true
-            done < draft-summary.dates
+            POST_AS_OF="$(date -d "$d + 5 minutes" '+%Y-%m-%d %H:%M')" DRY_RUN=true python publish.py 2>&1 | head -40 || true
             echo '```'
             echo "</details>"
           } >> draft-summary.md
@@ -179,9 +197,12 @@ jobs:
           new=$(gh pr create --base "$BASE" --head "$BRANCH" --title "$title" \
             --label content-draft --body-file draft-summary.md)
           echo "$new"
-          if [ -f old-pr.txt ]; then gh pr comment "$(cat old-pr.txt)" --body "New draft: $new"; fi
-          { echo "📝 New draft ready for review"; echo; echo "$title"; echo "First post: $(head -1 draft-summary.dates) (${POST_TIMEZONE:-UTC})"
-            echo "Merge to approve, before the first post:"; echo "$new"; } > telegram.txt
+          # Only now that the replacement exists is the old draft closed; a failed redraft leaves it open.
+          if [ -n "$OLD_PR" ]; then gh pr close "$OLD_PR" --delete-branch --comment "Replaced by $new"; fi
+          { echo "📝 Draft ready for review"; echo; echo "$title"; echo "Post date: $d (${POST_TIMEZONE:-UTC})"; echo
+            echo "Approve: merge it before the post date"
+            echo "Modify: comment /regenerate <what to change>"
+            echo "Reject: close it"; echo "$new"; } > telegram.txt
           python make_content.py notify --text-file telegram.txt --photo "$(cat draft-summary.photo 2>/dev/null)"
 
       - name: Tell me on Telegram if drafting failed
@@ -190,5 +211,5 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          echo "⚠️ Content drafting failed: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" > telegram.txt
+          echo "⚠️ Content drafting failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > telegram.txt
           python make_content.py notify --text-file telegram.txt || true

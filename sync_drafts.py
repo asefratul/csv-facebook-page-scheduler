@@ -3,10 +3,13 @@
 
 Every draft PR is cut from the default branch before the others are merged, so each one appends its own rows to the end of
 content.csv and they conflict as soon as a sibling lands. This merges the default branch into each open draft branch and, when
-the only conflict is content.csv, resolves it by taking the default branch's file and appending the rows that branch added.
+the only conflicts are in content.csv (resolved by taking the default branch's file and appending the rows that branch added)
+and/or content-plan.csv (resolved row by row: each draft only changes the status of its own idea), it commits the result.
 Anything else is left alone: the merge is aborted and a comment says so (once).
 
 Run by optional-workflows/sync-drafts.yml (copied to .github/workflows/) after every push to the default branch; needs git and the gh CLI."""
+import csv
+import io
 import os
 import subprocess
 import sys
@@ -23,6 +26,28 @@ def append_only_merge(base, mine, theirs):
     if theirs and not theirs.endswith(b"\n") and added:
         theirs += b"\r\n" if b"\r\n" in theirs else b"\n"
     return theirs + added
+
+
+def plan_merge(base, mine, theirs):
+    """3-way merge of content-plan.csv by idea id: the default branch's rows, with the rows `mine` changed applied.
+    Returns bytes, or None when both sides changed the same row differently or `mine` added/removed rows."""
+    def rows(b):
+        r = csv.DictReader(io.StringIO(b.decode("utf-8-sig"), newline=""))
+        return r.fieldnames, {x["idea"]: x for x in r}
+    (_, b), (_, m), (fields, t) = rows(base), rows(mine), rows(theirs)
+    if b.keys() != m.keys():
+        return None
+    for k, row in m.items():
+        if row == b[k]:
+            continue
+        if k not in t or t[k] not in (b[k], row):
+            return None
+        t[k] = row
+    out = io.StringIO(newline="")
+    w = csv.DictWriter(out, fieldnames=fields, lineterminator="\n")
+    w.writeheader()
+    w.writerows(t.values())
+    return out.getvalue().encode("utf-8")
 
 
 def run(*cmd, check=True, **kw):
@@ -47,17 +72,20 @@ def sync_branch(branch):
         run("git", "push", "-q", "origin", f"HEAD:{branch}")
         return "merged"
     conflicted = run("git", "diff", "--name-only", "--diff-filter=U").stdout.decode().split()
-    if conflicted != ["content.csv"]:
+    mergers = {"content.csv": append_only_merge, "content-plan.csv": plan_merge}
+    if not conflicted or not set(conflicted) <= set(mergers):
         run("git", "merge", "--abort", check=False)
         return f"blocked: conflicts in {', '.join(conflicted) or 'unknown files'}"
-    base = git_show(f"{run('git', 'merge-base', f'origin/{BASE}', 'HEAD').stdout.decode().strip()}:content.csv")
-    merged = append_only_merge(base, git_show("HEAD:content.csv"), git_show(f"origin/{BASE}:content.csv"))
-    if merged is None:
-        run("git", "merge", "--abort", check=False)
-        return "blocked: content.csv rows were edited, not just appended"
-    open("content.csv", "wb").write(merged)
-    run("git", "add", "content.csv")
-    run("git", "commit", "-q", "-m", f"Merge {BASE} into the draft branch (content.csv: keep both sets of rows)")
+    ancestor = run('git', 'merge-base', f'origin/{BASE}', 'HEAD').stdout.decode().strip()
+    for f in conflicted:
+        merged = mergers[f](git_show(f"{ancestor}:{f}"), git_show(f"HEAD:{f}"), git_show(f"origin/{BASE}:{f}"))
+        if merged is None:
+            run("git", "merge", "--abort", check=False)
+            return f"blocked: rows in {f} were edited on both sides"
+        with open(f, "wb") as out:
+            out.write(merged)
+        run("git", "add", f)
+    run("git", "commit", "-q", "-m", f"Merge {BASE} into the draft branch (keep both drafts' rows)")
     run("git", "push", "-q", "origin", f"HEAD:{branch}")
     return "resolved"
 
