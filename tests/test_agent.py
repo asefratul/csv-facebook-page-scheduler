@@ -285,6 +285,45 @@ class SyncDraftsTests(unittest.TestCase):
         self.assertIsNone(sd.append_only_merge(b"h\nA\n", b"h\nA2\nC\n", b"h\nA\nB\n"))
 
 
+class PerIdeaDraftTests(unittest.TestCase):
+    HEAD = "kind,link,status,generated_on,idea\n"
+    A, B = "tip,,pending,,20260101-1\n", "tip,,pending,,20260101-2\n"
+    A2, B2 = "tip,,done,2026-01-02,20260101-1\n", "tip,,done,2026-01-02,20260101-2\n"
+
+    def merge(self, base, mine, theirs):
+        import sync_drafts
+        out = sync_drafts.plan_merge(*((self.HEAD + x).encode() for x in (base, mine, theirs)))
+        return out and out.decode()
+
+    def test_plan_merge_keeps_both_drafts(self):
+        self.assertEqual(self.merge(self.A + self.B, self.A + self.B2, self.A2 + self.B), self.HEAD + self.A2 + self.B2)
+
+    def test_plan_merge_keeps_ideas_approved_meanwhile(self):
+        new = "tip,,pending,,20260108-1\n"
+        self.assertEqual(self.merge(self.A, self.A2, self.A + new), self.HEAD + self.A2 + new)
+
+    def test_plan_merge_refuses_a_real_conflict(self):
+        self.assertIsNone(self.merge(self.A, self.A2, "tip,,skip,,20260101-1\n"))
+
+    def test_next_pending_picks_the_requested_idea(self):
+        from generator import plan as p
+        rows = [{"status": "pending", "idea": "a"}, {"status": "pending", "idea": "b"}, {"status": "done", "idea": "c"}]
+        self.assertEqual(p.next_pending(rows, "b")["idea"], "b")
+        self.assertIsNone(p.next_pending(rows, "c"))
+
+    def test_todo_skips_ideas_that_already_had_a_pr(self):
+        import contextlib, io, json as j, tempfile
+        from pathlib import Path as P
+        import make_content
+        with tempfile.TemporaryDirectory() as d:
+            P(d, "plan.csv").write_text(self.HEAD + self.A + self.B + "tip,,pending,,20260101-12\n")
+            P(d, "heads").write_text("draft/idea-20260101-1--555\nfeature/x\n")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                make_content.main(["todo", "--plan", f"{d}/plan.csv", "--branches-file", f"{d}/heads"])
+            self.assertEqual(j.loads(out.getvalue()), ["20260101-2", "20260101-12"])
+
+
 class ClientTests(unittest.TestCase):
     class R:
         def __init__(self, code, body=None):
@@ -405,6 +444,30 @@ class EndToEndTests(unittest.TestCase):
             summary = (d / "sum.md").read_text(encoding="utf-8")
             self.assertIn("How your feedback was applied", summary)
             self.assertIn("2099-11-20 09:30", summary)
+
+    def test_post_dates_skip_reserved_ones_and_regenerate_keeps_its_date(self):
+        def fake_shot(jobs, work):
+            for out, w, h, doc in jobs:
+                png(out, w, h)
+
+        for extra, expected in (([], "2026-11-24 12:00"), (["--keep-date", "2026-11-18 09:00"], "2026-11-18 09:00"),
+                                (["--keep-date", "2026-11-01 09:00"], "2026-11-24 12:00")):
+            with tempfile.TemporaryDirectory() as d:
+                d = Path(d)
+                (d / "ideas").mkdir()
+                (d / "ideas" / "20261115-2.json").write_text(json.dumps(idea()))
+                (d / "plan.csv").write_text("kind,link,status,generated_on,idea\ntip,,pending,,20261115-1\ntip,,pending,,20261115-2\n")
+                (d / "content.csv").write_text("post_type,post_content,post_comment,post_date,media_url\n")
+                (d / "reserved.txt").write_text("body\n<!-- post-date: 2026-11-20 12:00 -->\n")
+                args = ["next", "--topic", "20261115-2", "--media-dir", str(d / "media"), "--content", str(d / "content.csv"),
+                        "--plan", str(d / "plan.csv"), "--ideas-dir", str(d / "ideas"), "--summary", str(d / "sum.md"),
+                        "--reserved-file", str(d / "reserved.txt")] + extra
+                with mock.patch("generator.render.screenshot_all", fake_shot), \
+                     mock.patch("generator.llm.call_json", lambda *a, **k: GOOD_COPY), \
+                     mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k", "GEN_NOW": "2026-11-12 10:00"}):
+                    self.assertEqual(make_content.main(args), 0)
+                self.assertEqual(plan.read_rows(d / "content.csv")[0]["post_date"], expected)
+                self.assertEqual([r["status"] for r in plan.read_plan(d / "plan.csv")], ["pending", "done"])
 
     def test_empty_backlog_and_full_queue_exit_codes(self):
         with tempfile.TemporaryDirectory() as d:
