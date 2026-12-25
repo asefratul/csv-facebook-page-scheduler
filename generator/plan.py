@@ -80,8 +80,8 @@ def write_plan(path, rows):
             w.writerow({k: r.get(k, "") for k in PLAN_FIELDS})
 
 
-def next_pending(plan):
+def next_pending(plan, idea=""):
     for r in plan:
-        if r.get("status", "").strip() == "pending":
+        if r.get("status", "").strip() == "pending" and (not idea or r.get("idea", "").strip() == idea):
             return r
     return None

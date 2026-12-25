@@ -3,17 +3,19 @@
 
   python make_content.py ideas            # weekly: Claude proposes ideas -> issue body + Telegram text
   python make_content.py approve ...      # apply an owner's `/approve 1,3 hold 2 reject 4` comment
-  python make_content.py next             # draft the next approved idea: cards + caption -> content.csv rows
+  python make_content.py todo             # list the approved ideas that still need a draft pull request
+  python make_content.py next --topic ID  # draft one approved idea: cards + caption -> a content.csv row
   python make_content.py telegram-check   # optional: find your TELEGRAM_CHAT_ID and send a test message
   python make_content.py notify ...       # optional: send a Telegram message (no-op if not configured)
 
-`next` takes the first `pending` topic in content-plan.csv, has Claude write the copy from the approved idea,
+`next` takes the `pending` topic given by --topic (default: the first one) from content-plan.csv, has Claude write the copy from the approved idea,
 renders 1080x1080 cards, appends one `images` row to content.csv, marks the topic done and writes a review summary.
 Exit codes: 0 = draft created, 3 = nothing to do (queue full / no change), 4 = backlog empty, 1 = error.
 """
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -48,8 +50,9 @@ def summary_md(idea, row, repo, branch, tz):
     catchup = os.environ.get("CATCHUP_HOURS") or "6"
     out = [f"## Draft: {idea['kind']} post — {idea['title_en']}", "",
            "**Review, edit anything you like in the web editor, then merge to approve.** "
-           "Close the PR (and set the topic to `skip` in `content-plan.csv`) to reject. "
-           "Comment `/regenerate <notes>` to redraft it.", "",
+           "Comment `/regenerate <what to change>` to redraft it, or close the PR to reject it. "
+           "This pull request is for this one idea; the other approved ideas have their own.", "",
+           f"<!-- post-date: {row['post_date']} -->", "",
            f"**Merge before {row['post_date']} ({tz}).** The publisher only catches up rows that are "
            f"at most {catchup} hours overdue; a later merge means the post is skipped.", "",
            f"Approved idea `{idea['id']}`: {idea['angle']}", "",
@@ -78,7 +81,9 @@ def cmd_next(a):
         print(f"SKIP: {plan.future_count(rows, now)} post(s) already scheduled in the future")
         return EXIT_SKIP
     plan_rows = plan.read_plan(a.plan)
-    topic = plan.next_pending(plan_rows)
+    topic = plan.next_pending(plan_rows, a.topic)
+    if topic is None and a.topic:
+        raise ValueError(f"idea {a.topic!r} is not a pending topic in {a.plan}")
     if topic is None:
         print("EMPTY: no pending topic left in content-plan.csv")
         return EXIT_EMPTY
@@ -97,7 +102,15 @@ def cmd_next(a):
             raise ValueError(f"--first-post {slot!r} is not 'YYYY-MM-DD HH:MM'")
         slot = plan.parse_date(slot).strftime("%Y-%m-%d %H:%M")
     else:
-        slot = plan.next_slots(rows, now, cad["spacing_days"], cad["lead_days"], cad["post_hour"], 1)[0]
+        reserved = []  # dates already taken by the other open draft PRs
+        if a.reserved_file and Path(a.reserved_file).exists():
+            found = re.findall(r"<!-- post-date: ([0-9: -]+) -->", Path(a.reserved_file).read_text(encoding="utf-8"))
+            reserved = [{"post_date": d} for d in found]
+        keep = plan.parse_date(a.keep_date)
+        if keep and keep > now:
+            slot = keep.strftime("%Y-%m-%d %H:%M")
+        else:
+            slot = plan.next_slots(rows + reserved, now, cad["spacing_days"], cad["lead_days"], cad["post_hour"], 1)[0]
 
     idea_path = Path(a.ideas_dir) / f"{topic.get('idea', '')}.json"
     if not idea_path.is_file():
@@ -129,6 +142,16 @@ def cmd_next(a):
     Path(a.summary).with_suffix(".dates").write_text(slot + "\n")
     Path(a.summary).with_suffix(".photo").write_text(imgs[0].as_posix())
     print(f"OK: drafted '{idea['title_en']}', post at {slot}")
+    return 0
+
+
+def cmd_todo(a):
+    """Print a JSON list of pending idea ids that never had a draft branch (open, merged or closed = already handled)."""
+    heads = Path(a.branches_file).read_text(encoding="utf-8").split() if a.branches_file else []
+    ids = [r.get("idea", "").strip() for r in plan.read_plan(a.plan) if r.get("status", "").strip() == "pending"]
+    todo = [i for i in ids if re.fullmatch(r"\d{8}-\d{1,2}", i)
+            and not any(h.startswith(f"draft/idea-{i}--") for h in heads)]
+    print(json.dumps(todo))
     return 0
 
 
@@ -175,7 +198,7 @@ def cmd_approve(a):
     chosen, held = ideas_mod.apply_approval(ideas, approved, a.plan, a.ideas_dir, a.log, today, notes)
     msg = []
     if chosen:
-        msg += ["Approved — drafting starts now; you will get a pull request to review.", ""]
+        msg += ["Approved — drafting starts now; each idea gets its own pull request to approve or modify.", ""]
         msg += [f"- ✅ {i['title_en']} ({i['kind']})" for i in chosen]
         if notes:
             msg += ["", "Your instructions will be passed to the copywriter for these drafts."]
@@ -234,9 +257,17 @@ def main(argv=None):
     n.add_argument("--first-post", default="", help="'YYYY-MM-DD HH:MM' instead of the computed slot")
     n.add_argument("--feedback-file", default="", help="a /regenerate comment; Claude (or a 'date:' line) is read from it")
     n.add_argument("--ideas-dir", default="ideas")
+    n.add_argument("--topic", default="", help="id of the approved idea to draft (default: first pending)")
+    n.add_argument("--reserved-file", default="", help="bodies of the open draft PRs; their post dates are not reused")
+    n.add_argument("--keep-date", default="", help="keep this post date on /regenerate unless the feedback changes it")
     n.add_argument("--branch", default="")
     n.add_argument("--summary", default="draft-summary.md")
     n.set_defaults(fn=cmd_next)
+
+    t = sub.add_parser("todo", help="list approved ideas that still need a draft pull request")
+    t.add_argument("--plan", default="content-plan.csv")
+    t.add_argument("--branches-file", default="", help="head branch names of all existing PRs, one per line")
+    t.set_defaults(fn=cmd_todo)
 
     i = sub.add_parser("ideas", help="weekly: propose post ideas (Claude) for approval")
     i.add_argument("--content", default="content.csv")
